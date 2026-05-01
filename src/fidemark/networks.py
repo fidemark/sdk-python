@@ -1,19 +1,25 @@
 """Known Fidemark network registry.
 
 Keeps RPC + EAS predeploy info per chain. Resolver and schema UIDs come
-from per-network deployment artifacts (see `local.py`); until an artifact
-is loaded for a public chain, the network is reported as not yet deployed.
+from per-network deployment artifacts bundled with the package (see
+``local.py``). ``get_network(name)`` lazy-loads the bundled artifact on
+first call so applications outside the monorepo only have to write
+``Fidemark(network=get_network("base-sepolia"))``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Final, Literal
 
 # EAS predeploy addresses on the OP Stack (Base + Base Sepolia).
 OP_STACK_EAS: Final = "0x4200000000000000000000000000000000000021"
 OP_STACK_SCHEMA_REGISTRY: Final = "0x4200000000000000000000000000000000000020"
 
-NetworkName = Literal["local", "base-sepolia", "base"]
+# Public networks consumers can target. ``local`` is a maintainer-only name
+# and is registered at runtime by ``load_local_network()``; it is intentionally
+# absent from the public Literal so end users can't accidentally point a
+# published install at it.
+NetworkName = Literal["base-sepolia", "base"]
 
 
 @dataclass
@@ -78,22 +84,34 @@ _REGISTRY: dict[str, NetworkConfig] = {
 }
 
 
+def _is_undeployed(cfg: NetworkConfig) -> bool:
+    return not cfg.contracts.resolver or not cfg.schemas.human or not cfg.schemas.ai
+
+
 def get_network(name: NetworkName) -> NetworkConfig:
-    """Look up a network by name. Raises if it isn't deployed yet."""
+    """Look up a network by name; lazy-loads the bundled artifact if needed."""
     cfg = _REGISTRY.get(name)
     if cfg is None:
         known = ", ".join(_REGISTRY.keys())
         raise ValueError(f"Unknown network: {name}. Known: {known}")
-    if not cfg.contracts.resolver or not cfg.schemas.human or not cfg.schemas.ai:
-        deploy_target = "sepolia" if name == "base-sepolia" else name
-        raise ValueError(
-            f"Network {name} is not yet deployed. Contract addresses unset. "
-            f"Run `npm run deploy:{deploy_target}` in sources/contracts "
-            f"or call `load_deployment_artifact('{name}')` if the artifact exists."
-        )
+
+    if _is_undeployed(cfg):
+        # Defer the import to break the circular dependency between
+        # networks.py and local.py.
+        from fidemark.local import load_deployment_artifact
+
+        try:
+            return load_deployment_artifact(name)
+        except FileNotFoundError as err:
+            raise ValueError(
+                f"Network {name} is not yet deployed in this build of fidemark. "
+                f"Try upgrading the package, or call "
+                f"`load_deployment_artifact('{name}', '/path/to/artifact.json')` "
+                f"manually. Underlying cause: {err}"
+            ) from err
     return cfg
 
 
-def register_network(name: NetworkName, config: NetworkConfig) -> None:
+def register_network(name: str, config: NetworkConfig) -> None:
     """Inject a deployed network. Used by the artifact loader and tests."""
     _REGISTRY[name] = config
