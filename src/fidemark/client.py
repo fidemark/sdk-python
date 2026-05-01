@@ -450,6 +450,26 @@ class Fidemark:
             data=bytes(r_data),
         )
 
+    def inspect(self, uid: str) -> dict[str, Any]:
+        """Probe a UID without raising. Returns a discriminated dict.
+
+        - {"ok": True, "attestation": FidemarkAttestation}
+        - {"ok": False, "reason": "not_found"}
+        - {"ok": False, "reason": "foreign_schema", "message": str}
+        - {"ok": False, "reason": "rpc_error", "message": str}
+        """
+        try:
+            attestation = self.verify(uid)
+            return {"ok": True, "attestation": attestation}
+        except FidemarkError as err:
+            if err.code == "ATTESTATION_NOT_FOUND":
+                return {"ok": False, "reason": "not_found"}
+            if err.code == "UNKNOWN_SCHEMA":
+                return {"ok": False, "reason": "foreign_schema", "message": str(err)}
+            return {"ok": False, "reason": "rpc_error", "message": str(err)}
+        except Exception as err:  # network/RPC failure
+            return {"ok": False, "reason": "rpc_error", "message": str(err)}
+
     def verify_by_hash(
         self,
         content_hash: str,
@@ -502,7 +522,7 @@ class Fidemark:
             try:
                 att = self.verify(cursor)
             except FidemarkError as err:
-                if err.code in ("VALIDATION_REJECTED", "ATTESTATION_NOT_FOUND"):
+                if err.code in ("UNKNOWN_SCHEMA", "VALIDATION_REJECTED", "ATTESTATION_NOT_FOUND"):
                     break
                 raise
             chain.insert(0, att)
@@ -713,9 +733,23 @@ class Fidemark:
         elif self.network.schemas.pop and schema_uid == self.network.schemas.pop:
             type_ = "pop"
         else:
+            known = self.network.schemas
+            expected = ", ".join(
+                part
+                for part in (
+                    f"human={known.human}",
+                    f"ai={known.ai}",
+                    f"multi={known.multi}" if known.multi else None,
+                    f"pop={known.pop}" if known.pop else None,
+                )
+                if part
+            )
             raise FidemarkError(
-                "VALIDATION_REJECTED",
-                f"Attestation {uid} uses an unrecognized schema for this network.",
+                "UNKNOWN_SCHEMA",
+                f'Attestation {uid} references schema {schema_uid}, '
+                f'which is not registered on network "{self.network.name}". '
+                f"Expected one of [{expected}]. Common cause: the local devnet "
+                "was rebootstrapped after this attestation was issued.",
             )
 
         base = FidemarkAttestation(
