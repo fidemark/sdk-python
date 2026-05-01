@@ -21,12 +21,19 @@ from fidemark._eas_abi import EAS_ABI, RESOLVER_EVENTS_ABI
 from fidemark.ens import VerifiedENS, resolve_verified_ens
 from fidemark.errors import FidemarkError, map_chain_error
 from fidemark.hashing import hash_content, hash_prompt
+from fidemark.indexer import (
+    GraphqlClient,
+    IndexerMode,
+    default_client as default_indexer_client,
+    indexer_verify_by_hash,
+)
 from fidemark.networks import NetworkConfig, NetworkName, get_network
 from fidemark.offchain import (
     DelegatedSignaturePayload,
     OffchainEnvelope,
     OffchainSignOptions,
     sign_ai_offchain,
+    sign_delegated_attestation,
     sign_human_offchain,
     verify_offchain as verify_offchain_envelope,
 )
@@ -45,7 +52,6 @@ ZERO_BYTES32 = "0x" + "00" * 32
 DEFAULT_VERIFY_URL_BASE = "https://verify.fidemark.dev"
 
 FidemarkSchemaType = Literal["human", "ai", "multi", "pop"]
-IndexerMode = Literal["events", "graphql", "auto"]
 
 
 @dataclass
@@ -203,6 +209,9 @@ class Fidemark:
         provider_url: str | None = None,
         verify_url_base: str = DEFAULT_VERIFY_URL_BASE,
         ens_provider_url: str | None = None,
+        indexer: IndexerMode | None = None,
+        indexer_url: str | None = None,
+        indexer_client: GraphqlClient | None = None,
     ) -> None:
         self.network: NetworkConfig = (
             get_network(network) if isinstance(network, str) else network
@@ -216,6 +225,18 @@ class Fidemark:
         self._verify_url_base = verify_url_base.rstrip("/")
         self._account = Account.from_key(private_key) if private_key else None
         self._ens_w3 = Web3(Web3.HTTPProvider(ens_provider_url)) if ens_provider_url else None
+
+        # Indexer wiring. Default mirrors the TS SDK: "events" unless the
+        # caller passed `indexer_url` or `indexer_client`, in which case
+        # "auto" is implied (try GraphQL, fall back to events on error).
+        self._indexer_mode: IndexerMode = (
+            indexer if indexer is not None else ("auto" if indexer_url or indexer_client else "events")
+        )
+        self._indexer_client: GraphqlClient | None = (
+            indexer_client
+            if indexer_client is not None
+            else (default_indexer_client(indexer_url) if indexer_url else None)
+        )
 
     @property
     def address(self) -> str:
@@ -413,7 +434,7 @@ class Fidemark:
         ]
         return BatchResult(
             uids=ordered_uids,
-            tx_hash=receipt["transactionHash"].hex(),
+            tx_hash="0x" + receipt["transactionHash"].hex(),
             verify_urls=[self.verify_url_for(u) for u in ordered_uids],
         )
 
@@ -477,6 +498,31 @@ class Fidemark:
     ) -> list[FidemarkAttestation]:
         opts = options or VerifyByHashOptions()
         normalized = _normalize_bytes32(content_hash, "content_hash")
+
+        # Indexer path. "graphql" hits the EAS indexer and raises on failure.
+        # "auto" tries the indexer first, falls through to the event scan on
+        # any error so we don't break callers when the indexer is briefly
+        # unreachable. Both modes are no-ops when no client is configured.
+        if self._indexer_mode in ("graphql", "auto") and self._indexer_client is not None:
+            try:
+                uids = indexer_verify_by_hash(
+                    client=self._indexer_client,
+                    schemas={"human": self.network.schemas.human, "ai": self.network.schemas.ai},
+                    content_hash=normalized,
+                    type=opts.type,
+                )
+                results = [self.verify(u) for u in uids]
+                results.sort(key=lambda a: a.created_at, reverse=True)
+                return results
+            except Exception:
+                if self._indexer_mode == "graphql":
+                    raise
+                # auto: fall through to event scan
+        if self._indexer_mode == "graphql" and self._indexer_client is None:
+            raise FidemarkError(
+                "INVALID_INPUT",
+                "indexer mode is 'graphql' but no indexer_url/indexer_client was provided.",
+            )
 
         resolver = self.w3.eth.contract(
             address=Web3.to_checksum_address(self.network.contracts.resolver),
@@ -544,7 +590,7 @@ class Fidemark:
         schema = raw[1]
         request = (schema, (_to_bytes32(uid), 0))
         receipt = self._send_tx(self.eas.functions.revoke(request))
-        return {"tx_hash": receipt["transactionHash"].hex()}
+        return {"tx_hash": "0x" + receipt["transactionHash"].hex()}
 
     def attest_human_offchain(
         self,
@@ -555,7 +601,7 @@ class Fidemark:
     ) -> OffchainEnvelope:
         if self._account is None:
             raise FidemarkError("INVALID_INPUT", "attest_human_offchain requires a signer.")
-        return sign_human_offchain(
+        envelope = sign_human_offchain(
             self._account.key.hex(),
             self.network,
             content=input.content,
@@ -563,11 +609,15 @@ class Fidemark:
             creator=input.creator,
             created_at=input.created_at,
             proof_method=input.proof_method,
-            options=OffchainSignOptions(
-                sign_with_delegated=sign_with_delegated,
-                deadline=deadline,
-            ),
+            options=OffchainSignOptions(deadline=deadline),
         )
+        if sign_with_delegated:
+            envelope.delegated = self._sign_delegated(
+                schema_uid=self.network.schemas.human,
+                encoded_data=bytes.fromhex(envelope.signed.message.data[2:]),
+                deadline=deadline,
+            )
+        return envelope
 
     def attest_ai_offchain(
         self,
@@ -578,7 +628,7 @@ class Fidemark:
     ) -> OffchainEnvelope:
         if self._account is None:
             raise FidemarkError("INVALID_INPUT", "attest_ai_offchain requires a signer.")
-        return sign_ai_offchain(
+        envelope = sign_ai_offchain(
             self._account.key.hex(),
             self.network,
             content=input.content,
@@ -587,14 +637,95 @@ class Fidemark:
             prompt=input.prompt,
             prompt_hash=input.prompt_hash,
             parameters=input.parameters,
-            options=OffchainSignOptions(
-                sign_with_delegated=sign_with_delegated,
-                deadline=deadline,
-            ),
+            options=OffchainSignOptions(deadline=deadline),
         )
+        if sign_with_delegated:
+            envelope.delegated = self._sign_delegated(
+                schema_uid=self.network.schemas.ai,
+                encoded_data=bytes.fromhex(envelope.signed.message.data[2:]),
+                deadline=deadline,
+            )
+        return envelope
 
     def verify_offchain(self, envelope: OffchainEnvelope) -> bool:
         return verify_offchain_envelope(envelope, self.network)
+
+    def publish_offchain(self, envelope: OffchainEnvelope) -> AttestResult:
+        """Bring a delegated-signed off-chain envelope on-chain.
+
+        The current client's signer pays gas; the on-chain attester is
+        recorded as the original off-chain signer. The new on-chain UID
+        differs from `envelope.uid` because EAS hashes `time = block.timestamp`
+        into it.
+        """
+        if self._account is None:
+            raise FidemarkError("INVALID_INPUT", "publish_offchain requires a signer.")
+        if envelope.delegated is None:
+            raise FidemarkError(
+                "INVALID_INPUT",
+                "Envelope has no delegated signature. Re-sign with sign_with_delegated=True.",
+            )
+        if envelope.network.get("chainId") != self.network.chain_id:
+            raise FidemarkError(
+                "INVALID_INPUT",
+                f"Envelope was signed for chainId {envelope.network.get('chainId')}; "
+                f"current network is {self.network.chain_id}.",
+            )
+        if envelope.network.get("eas", "").lower() != self.network.contracts.eas.lower():
+            raise FidemarkError(
+                "INVALID_INPUT",
+                "Envelope was signed against a different EAS contract address.",
+            )
+
+        d = envelope.delegated
+        sig = d.signature
+        delegated_request = (
+            _to_bytes32(d.request["schema"]),
+            (
+                d.request["recipient"],
+                int(d.request["expirationTime"]),
+                bool(d.request["revocable"]),
+                _to_bytes32(d.request["refUID"]),
+                bytes.fromhex(d.request["data"][2:] if d.request["data"].startswith("0x") else d.request["data"]),
+                int(d.request["value"]),
+            ),
+            (int(sig["v"]), _to_bytes32(sig["r"]), _to_bytes32(sig["s"])),
+            envelope.attester,
+            int(d.deadline),
+        )
+        receipt = self._send_tx(self.eas.functions.attestByDelegation(delegated_request))
+        uids = self._uids_from_receipt(receipt)
+        if not uids:
+            raise FidemarkError("RPC_ERROR", "attestByDelegation receipt had no Attested log.")
+        uid = uids[0]
+        return AttestResult(
+            uid=uid,
+            tx_hash="0x" + receipt["transactionHash"].hex(),
+            verify_url=self.verify_url_for(uid),
+        )
+
+    def _sign_delegated(
+        self,
+        *,
+        schema_uid: str,
+        encoded_data: bytes,
+        deadline: int,
+    ) -> DelegatedSignaturePayload:
+        if self._account is None:
+            raise FidemarkError("INVALID_INPUT", "Cannot sign delegated, no signer.")
+        try:
+            nonce = self.eas.functions.getNonce(self._account.address).call()
+        except Exception as err:
+            raise map_chain_error(err) from err
+        return sign_delegated_attestation(
+            private_key=self._account.key.hex(),
+            network=self.network,
+            attester=self._account.address,
+            schema_uid=schema_uid,
+            encoded_data=encoded_data,
+            nonce=int(nonce),
+            deadline=deadline,
+        )
 
     def resolve_ens(self, address: str) -> VerifiedENS | None:
         if self._ens_w3 is None:
@@ -650,7 +781,7 @@ class Fidemark:
         uid = uids[0]
         return AttestResult(
             uid=uid,
-            tx_hash=receipt["transactionHash"].hex(),
+            tx_hash="0x" + receipt["transactionHash"].hex(),
             verify_url=self.verify_url_for(uid),
         )
 

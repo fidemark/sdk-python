@@ -18,6 +18,14 @@ from fidemark.client import (
 from fidemark.ens import VerifiedENS, resolve_verified_ens
 from fidemark.errors import FidemarkError, FidemarkErrorCode, map_chain_error
 from fidemark.hashing import hash_content, hash_prompt
+from fidemark.indexer import (
+    DefaultGraphqlClient,
+    GraphqlAttestation,
+    GraphqlClient,
+    IndexerMode,
+    default_client as default_indexer_client,
+    indexer_verify_by_hash,
+)
 from fidemark.local import load_deployment_artifact, load_local_network
 from fidemark.multi import (
     MULTI_PARTY_DOMAIN_NAME,
@@ -62,11 +70,15 @@ __all__ = [
     "BatchAIItem",
     "BatchHumanItem",
     "BatchResult",
+    "DefaultGraphqlClient",
     "DelegatedSignaturePayload",
     "Fidemark",
     "FidemarkAttestation",
     "FidemarkError",
     "FidemarkErrorCode",
+    "GraphqlAttestation",
+    "GraphqlClient",
+    "IndexerMode",
     "MULTI_PARTY_DOMAIN_NAME",
     "MULTI_PARTY_DOMAIN_VERSION",
     "MULTI_PARTY_TYPES",
@@ -82,9 +94,11 @@ __all__ = [
     "action_for_content",
     "build_multi_party_claim",
     "decode_offchain",
+    "default_indexer_client",
     "external_nullifier_for",
     "get_network",
     "hash_content",
+    "indexer_verify_by_hash",
     "hash_prompt",
     "hash_to_field",
     "load_deployment_artifact",

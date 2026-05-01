@@ -34,6 +34,8 @@ from fidemark.schema import (
 # Must match the EAS contract's Semver. Base + Base Sepolia ship 1.3.0.
 EAS_DOMAIN_NAME: Final = "EAS Attestation"
 EAS_DOMAIN_VERSION: Final = "1.3.0"
+DELEGATED_DOMAIN_NAME: Final = "EAS"
+DELEGATED_DOMAIN_VERSION: Final = "1.3.0"
 OFFCHAIN_VERSION_V2: Final = 2
 ZERO_ADDRESS: Final = "0x" + "00" * 20
 ZERO_BYTES32: Final = "0x" + "00" * 32
@@ -54,6 +56,21 @@ ATTEST_TYPES_V2: Final = {
     ],
 }
 
+DELEGATED_ATTEST_TYPES: Final = {
+    "Attest": [
+        {"name": "attester", "type": "address"},
+        {"name": "schema", "type": "bytes32"},
+        {"name": "recipient", "type": "address"},
+        {"name": "expirationTime", "type": "uint64"},
+        {"name": "revocable", "type": "bool"},
+        {"name": "refUID", "type": "bytes32"},
+        {"name": "data", "type": "bytes"},
+        {"name": "value", "type": "uint256"},
+        {"name": "nonce", "type": "uint256"},
+        {"name": "deadline", "type": "uint64"},
+    ],
+}
+
 
 @dataclass
 class OffchainSignOptions:
@@ -68,6 +85,77 @@ class OffchainSignOptions:
     eas_nonce: int | None = None
     deadline: int = 0
     salt: str | None = None
+
+
+def sign_delegated_attestation(
+    *,
+    private_key: str,
+    network: NetworkConfig,
+    attester: str,
+    schema_uid: str,
+    encoded_data: bytes,
+    nonce: int,
+    deadline: int = 0,
+) -> "DelegatedSignaturePayload":
+    """Sign an EAS-delegated attestation. Mirrors the typed data the EAS
+    `EIP712Verifier` enforces on `attestByDelegation`.
+
+    The caller is responsible for reading the attester's current nonce from
+    the EAS contract (e.g. via `eas.functions.getNonce(attester).call()`).
+    Each delegated signature is single-use: EAS bumps the nonce after a
+    successful publish, invalidating any signature still bound to it.
+    """
+    typed = {
+        "domain": {
+            "name": DELEGATED_DOMAIN_NAME,
+            "version": DELEGATED_DOMAIN_VERSION,
+            "chainId": network.chain_id,
+            "verifyingContract": network.contracts.eas,
+        },
+        "types": {
+            "EIP712Domain": [
+                {"name": "name", "type": "string"},
+                {"name": "version", "type": "string"},
+                {"name": "chainId", "type": "uint256"},
+                {"name": "verifyingContract", "type": "address"},
+            ],
+            **DELEGATED_ATTEST_TYPES,
+        },
+        "primaryType": "Attest",
+        "message": {
+            "attester": attester,
+            "schema": schema_uid,
+            "recipient": ZERO_ADDRESS,
+            "expirationTime": 0,
+            "revocable": True,
+            "refUID": ZERO_BYTES32,
+            "data": "0x" + encoded_data.hex(),
+            "value": 0,
+            "nonce": nonce,
+            "deadline": deadline,
+        },
+    }
+    signable = encode_typed_data(full_message=typed)
+    signed = Account.sign_message(signable, private_key=private_key)
+
+    return DelegatedSignaturePayload(
+        signature={
+            "r": "0x" + signed.r.to_bytes(32, "big").hex(),
+            "s": "0x" + signed.s.to_bytes(32, "big").hex(),
+            "v": signed.v,
+        },
+        nonce=str(nonce),
+        deadline=str(deadline),
+        request={
+            "schema": schema_uid,
+            "recipient": ZERO_ADDRESS,
+            "expirationTime": "0",
+            "revocable": True,
+            "refUID": ZERO_BYTES32,
+            "data": "0x" + encoded_data.hex(),
+            "value": "0",
+        },
+    )
 
 
 @dataclass
