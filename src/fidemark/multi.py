@@ -27,17 +27,26 @@ MULTI_PARTY_TYPES: Final = {
         {"name": "contentHash", "type": "bytes32"},
         {"name": "contentType", "type": "string"},
         {"name": "createdAt", "type": "uint64"},
+        {"name": "attesters", "type": "address[]"},
     ],
 }
 
 
 @dataclass
 class MultiPartyClaim:
-    """The exact payload every co-signer signs."""
+    """The exact payload every co-signer signs.
+
+    The `attesters` list is part of the signed payload, so a slip cannot be
+    lifted into an attestation grouping the same content with a different
+    co-signer set. Coordinator + co-signers must agree on the full ordered
+    set up front. The on-chain `attesters[i]` must equal the recovered
+    signer for slip `i`.
+    """
 
     content_hash: str
     content_type: str
     created_at: int
+    attesters: list[str]
 
 
 @dataclass
@@ -52,13 +61,19 @@ def build_multi_party_claim(
     *,
     content: str | bytes,
     content_type: str,
+    attesters: list[str],
     created_at: int | None = None,
 ) -> MultiPartyClaim:
-    """Helper: derive a normalized claim from raw content + a coordinator-chosen timestamp."""
+    """Helper: derive a normalized claim from raw content + a coordinator-chosen timestamp.
+
+    All co-signers must produce a slip from the SAME claim object, including the
+    same `attesters` list in the same order.
+    """
     return MultiPartyClaim(
         content_hash=hash_content(content),
         content_type=content_type,
         created_at=created_at if created_at is not None else int(time.time()),
+        attesters=list(attesters),
     )
 
 
@@ -94,6 +109,7 @@ def _build_typed_data(claim: MultiPartyClaim, network: NetworkConfig) -> dict[st
             "contentHash": claim.content_hash,
             "contentType": claim.content_type,
             "createdAt": claim.created_at,
+            "attesters": list(claim.attesters),
         },
     }
 

@@ -32,10 +32,36 @@ def _network() -> NetworkConfig:
     )
 
 
+_DUMMY_ATTESTERS = ["0x" + "11" * 20, "0x" + "22" * 20]
+
+
 def test_build_multi_party_claim_hashes_content():
-    claim = build_multi_party_claim(content="hello", content_type="text/plain", created_at=1234)
+    claim = build_multi_party_claim(
+        content="hello",
+        content_type="text/plain",
+        created_at=1234,
+        attesters=_DUMMY_ATTESTERS,
+    )
     assert claim.content_hash.startswith("0x")
     assert claim.created_at == 1234
+    assert claim.attesters == _DUMMY_ATTESTERS
+
+
+def test_claim_digest_changes_when_attesters_change():
+    network = _network()
+    base = build_multi_party_claim(
+        content="x",
+        content_type="text/plain",
+        created_at=1,
+        attesters=_DUMMY_ATTESTERS,
+    )
+    swapped = build_multi_party_claim(
+        content="x",
+        content_type="text/plain",
+        created_at=1,
+        attesters=list(reversed(_DUMMY_ATTESTERS)),
+    )
+    assert multi_party_claim_digest(base, network) != multi_party_claim_digest(swapped, network)
 
 
 def test_sign_multi_party_round_trip_recovers_signer():
@@ -45,6 +71,7 @@ def test_sign_multi_party_round_trip_recovers_signer():
         content="content",
         content_type="text/plain",
         created_at=1700000000,
+        attesters=[account.address, "0x" + "33" * 20],
     )
     slip = sign_multi_party_claim(account.key.hex(), claim, network)
     assert slip.signer == account.address
@@ -72,6 +99,7 @@ def test_sign_multi_party_round_trip_recovers_signer():
                 {"name": "contentHash", "type": "bytes32"},
                 {"name": "contentType", "type": "string"},
                 {"name": "createdAt", "type": "uint64"},
+                {"name": "attesters", "type": "address[]"},
             ],
         },
         "primaryType": "MultiPartyClaim",
@@ -79,6 +107,7 @@ def test_sign_multi_party_round_trip_recovers_signer():
             "contentHash": claim.content_hash,
             "contentType": claim.content_type,
             "createdAt": claim.created_at,
+            "attesters": claim.attesters,
         },
     }
     signable = encode_typed_data(full_message=typed)
