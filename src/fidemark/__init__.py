@@ -59,6 +59,7 @@ from fidemark.pop import (
     hash_to_field,
     normalize_world_id_proof,
     signal_hash_for,
+    signal_string_for,
 )
 
 __all__ = [
@@ -112,5 +113,6 @@ __all__ = [
     "sign_human_offchain",
     "sign_multi_party_claim",
     "signal_hash_for",
+    "signal_string_for",
     "verify_offchain",
 ]

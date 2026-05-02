@@ -3,17 +3,18 @@
 Mirrors World ID's hash-to-field conventions so frontends and on-chain
 resolvers compute identical signal / externalNullifier values.
 
-Domain:
-  - signal     = abi.encodePacked(contentHash, attester) -> hash_to_field
+Domain (matches `FidemarkPoPResolver`):
   - action     = `f1{first28HexCharsOfContentHash}` (30 chars, alphanumeric only)
-  - extNul     = abi.encodePacked(appId, action) -> hash_to_field
+  - signal     = lowercase string ``"0x<contentHash_hex>:0x<attester_hex>"``
+                 (109 chars) -> hash_to_field
+  - extNul     = hash_to_field(hash_to_field(appId) || action)
+                 (two-pass per Worldcoin's official template)
   - hash_to_field(x) = uint256(keccak256(x)) >> 8
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from eth_abi.packed import encode_packed
 from eth_utils import keccak, to_bytes
 
 from fidemark.errors import FidemarkError
@@ -47,14 +48,23 @@ def action_for_content(content_hash: str) -> str:
 
 
 def external_nullifier_for(app_id: str, content_hash: str) -> int:
-    """Match `FidemarkPoPResolver.externalNullifierFor`."""
+    """Match `FidemarkPoPResolver.externalNullifierFor` (two-pass).
+
+    ``hash_to_field(hash_to_field(appId) || action)`` per Worldcoin's official
+    on-chain template. ``abi.encodePacked(uint256, string)`` = 32-byte uint256
+    in big-endian followed by the UTF-8 bytes of the action string.
+    """
     action = action_for_content(content_hash)
-    packed = encode_packed(["string", "string"], [app_id, action])
+    app_id_hash = hash_to_field(app_id.encode("utf-8"))
+    packed = app_id_hash.to_bytes(32, "big") + action.encode("utf-8")
     return hash_to_field(packed)
 
 
-def signal_hash_for(content_hash: str, attester: str) -> int:
-    """Match `FidemarkPoPResolver.signalHashFor`."""
+def signal_string_for(content_hash: str, attester: str) -> str:
+    """Canonical signal STRING the dapp must pass to IDKit's ``orbLegacy({ signal })``.
+
+    Returns the lowercase ``"0x<contentHash_hex>:0x<attester_hex>"`` (135 chars).
+    """
     h = to_bytes(hexstr=content_hash)
     if len(h) != 32:
         raise FidemarkError(
@@ -64,7 +74,12 @@ def signal_hash_for(content_hash: str, attester: str) -> int:
     addr = to_bytes(hexstr=attester)
     if len(addr) != 20:
         raise FidemarkError("INVALID_INPUT", f"attester must be a 20-byte address; got {attester}")
-    return hash_to_field(h + addr)
+    return f"0x{h.hex()}:0x{addr.hex()}"
+
+
+def signal_hash_for(content_hash: str, attester: str) -> int:
+    """Match `FidemarkPoPResolver.signalHashFor` (UTF-8 string of canonical signal)."""
+    return hash_to_field(signal_string_for(content_hash, attester).encode("utf-8"))
 
 
 def normalize_world_id_proof(proof: WorldIdProof) -> dict[str, object]:
