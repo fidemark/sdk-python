@@ -17,7 +17,12 @@ from eth_utils import keccak
 from web3 import Web3
 from web3.types import TxReceipt
 
-from fidemark._eas_abi import EAS_ABI, RESOLVER_EVENTS_ABI
+from fidemark._eas_abi import (
+    EAS_ABI,
+    MULTI_RESOLVER_EVENTS_ABI,
+    POP_RESOLVER_EVENTS_ABI,
+    RESOLVER_EVENTS_ABI,
+)
 from fidemark.ens import VerifiedENS, resolve_verified_ens
 from fidemark.errors import FidemarkError, map_chain_error
 from fidemark.hashing import hash_content, hash_prompt
@@ -529,28 +534,50 @@ class Fidemark:
             abi=RESOLVER_EVENTS_ABI,
         )
         from_block = opts.from_block if opts.from_block is not None else (self.network.deploy_block or 0)
-        to_block = opts.to_block if opts.to_block is not None else "latest"
+        # Public Base / Base Sepolia RPCs cap eth_getLogs at 10K blocks per
+        # request. Resolve "latest" to a concrete head and chunk so the scan
+        # keeps working past the cap.
+        if opts.to_block is None:
+            to_block_int = self.w3.eth.block_number
+        else:
+            to_block_int = opts.to_block
+        MAX_LOG_RANGE = 9_500
 
         topic_value = HexStr(normalized)
         uids: set[str] = set()
 
-        if opts.type != "ai":
-            logs = resolver.events.HumanAttestation().get_logs(
-                from_block=from_block,
-                to_block=to_block,
-                argument_filters={"contentHash": topic_value},
-            )
-            for log in logs:
-                uids.add("0x" + log["args"]["uid"].hex())
+        def _scan(event: Any) -> None:
+            start = from_block
+            while start <= to_block_int:
+                end = min(start + MAX_LOG_RANGE - 1, to_block_int)
+                logs = event.get_logs(
+                    from_block=start,
+                    to_block=end,
+                    argument_filters={"contentHash": topic_value},
+                )
+                for log in logs:
+                    uids.add("0x" + log["args"]["uid"].hex())
+                start = end + 1
 
-        if opts.type != "human":
-            logs = resolver.events.AIAttestation().get_logs(
-                from_block=from_block,
-                to_block=to_block,
-                argument_filters={"contentHash": topic_value},
+        if opts.type in (None, "human"):
+            _scan(resolver.events.HumanAttestation())
+
+        if opts.type in (None, "ai"):
+            _scan(resolver.events.AIAttestation())
+
+        if opts.type in (None, "multi") and self.network.contracts.multi_resolver:
+            multi = self.w3.eth.contract(
+                address=Web3.to_checksum_address(self.network.contracts.multi_resolver),
+                abi=MULTI_RESOLVER_EVENTS_ABI,
             )
-            for log in logs:
-                uids.add("0x" + log["args"]["uid"].hex())
+            _scan(multi.events.MultiAttestation())
+
+        if opts.type in (None, "pop") and self.network.contracts.pop_resolver:
+            pop = self.w3.eth.contract(
+                address=Web3.to_checksum_address(self.network.contracts.pop_resolver),
+                abi=POP_RESOLVER_EVENTS_ABI,
+            )
+            _scan(pop.events.PoPAttestation())
 
         results = [self.verify(u) for u in uids]
         results.sort(key=lambda a: a.created_at, reverse=True)

@@ -193,3 +193,33 @@ RESOLVER_EVENTS_ABI: Final = [
         "anonymous": False,
     },
 ]
+
+MULTI_RESOLVER_EVENTS_ABI: Final = [
+    {
+        "type": "event",
+        "name": "MultiAttestation",
+        "inputs": [
+            {"name": "uid", "type": "bytes32", "indexed": True},
+            {"name": "contentHash", "type": "bytes32", "indexed": True},
+            {"name": "submitter", "type": "address", "indexed": False},
+            {"name": "attesterCount", "type": "uint256", "indexed": False},
+        ],
+        "anonymous": False,
+    },
+]
+
+POP_RESOLVER_EVENTS_ABI: Final = [
+    {
+        "type": "event",
+        "name": "PoPAttestation",
+        "inputs": [
+            {"name": "uid", "type": "bytes32", "indexed": True},
+            {"name": "creator", "type": "address", "indexed": True},
+            {"name": "contentHash", "type": "bytes32", "indexed": True},
+            {"name": "nullifierHash", "type": "uint256", "indexed": False},
+            {"name": "groupId", "type": "uint256", "indexed": False},
+            {"name": "proofMethod", "type": "string", "indexed": False},
+        ],
+        "anonymous": False,
+    },
+]
