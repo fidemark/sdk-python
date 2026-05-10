@@ -15,6 +15,13 @@ from fidemark.client import (
     FidemarkAttestation,
     VerifyByHashOptions,
 )
+from fidemark.dom import (
+    BLOCK_TAGS,
+    FIDEMARK_DOM_VERSION,
+    SKIP_TAGS,
+    canonicalize_dom,
+    hash_region,
+)
 from fidemark.ens import VerifiedENS, resolve_verified_ens
 from fidemark.errors import FidemarkError, FidemarkErrorCode, map_chain_error
 from fidemark.hashing import hash_content, hash_prompt
@@ -63,6 +70,11 @@ from fidemark.pop import (
 )
 
 __all__ = [
+    "BLOCK_TAGS",
+    "FIDEMARK_DOM_VERSION",
+    "SKIP_TAGS",
+    "canonicalize_dom",
+    "hash_region",
     "AttestAIInput",
     "AttestHumanInput",
     "AttestHumanWithPoPInput",
