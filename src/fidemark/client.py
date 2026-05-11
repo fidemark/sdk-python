@@ -534,14 +534,16 @@ class Fidemark:
             abi=RESOLVER_EVENTS_ABI,
         )
         from_block = opts.from_block if opts.from_block is not None else (self.network.deploy_block or 0)
-        # Public Base / Base Sepolia RPCs cap eth_getLogs at 10K blocks per
-        # request. Resolve "latest" to a concrete head and chunk so the scan
-        # keeps working past the cap.
+        # Public Base / Base Sepolia RPCs cap eth_getLogs at 2,000 blocks
+        # per request (tightened from 10K). Resolve "latest" to a concrete
+        # head and chunk so the scan keeps working past the cap. 1,900
+        # leaves headroom for providers that count ranges inclusively;
+        # operators on a paid RPC can override via a custom client.
         if opts.to_block is None:
             to_block_int = self.w3.eth.block_number
         else:
             to_block_int = opts.to_block
-        MAX_LOG_RANGE = 9_500
+        MAX_LOG_RANGE = 1_900
 
         topic_value = HexStr(normalized)
         uids: set[str] = set()
